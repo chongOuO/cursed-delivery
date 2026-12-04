@@ -1,10 +1,11 @@
 import {expect,test,type Page} from '@playwright/test';
 
 test('獨立裝置加入、聊天、轉寄、重新整理、完成對局並重開',async({browser,baseURL})=>{
-  const desktop=await browser.newContext({baseURL});
-  const mobile=await browser.newContext({baseURL,viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const phone={baseURL,viewport:{width:390,height:844},isMobile:true,hasTouch:true};
+  const hostContext=await browser.newContext(phone);
+  const guestContext=await browser.newContext(phone);
   try {
-    const host=await desktop.newPage(), guest=await mobile.newPage();
+    const host=await hostContext.newPage(), guest=await guestContext.newPage();
     const errors:string[]=[];
     for(const page of [host,guest]) page.on('pageerror',e=>errors.push(e.message));
     await host.goto('/');
@@ -42,10 +43,38 @@ test('獨立裝置加入、聊天、轉寄、重新整理、完成對局並重�
     const canSkip=(page:Page)=>skip(page).isEnabled({timeout:150}).catch(()=>false);
     await expect.poll(async()=>await canSkip(host)||await canSkip(guest)).toBe(true);
     const actor=await canSkip(host)?host:guest;
-    await actor.getByRole('button',{name:'轉寄包裹',exact:true}).click();
-    await expect(actor.getByRole('dialog')).toContainText('選擇合法目標');
-    await actor.getByRole('button',{name:'確認行動'}).click();
-    await expect(host.getByRole('log',{name:'物流紀錄'})).toContainText('（轉寄）');
+    const senderName=actor===host?'午夜貓':'郵務幽靈';
+    const recipientName=actor===host?'郵務幽靈':'午夜貓';
+    const sender=actor.getByRole('article',{name:senderName,exact:true});
+    const target=actor.getByRole('article',{name:recipientName,exact:true});
+    const originalParcel=sender.getByRole('button',{name:/^追蹤 /}).first();
+    const parcelId=await originalParcel.getAttribute('data-parcel-id');
+    const rounds=await originalParcel.getAttribute('data-rounds');
+    expect(parcelId).toBeTruthy();
+    expect(rounds).toBeTruthy();
+    const parcelSelector=`[data-parcel-id="${parcelId}"]`;
+    const assertOwnership=async(owner:string)=>{
+      for(const page of pages) {
+        await expect(page.getByRole('article',{name:owner,exact:true}).locator(parcelSelector)).toHaveAttribute('data-rounds',rounds!);
+      }
+    };
+    const chooseTransfer=async()=>{
+      await actor.getByRole('button',{name:'轉寄包裹',exact:true}).tap();
+      await expect(actor.getByRole('status').filter({hasText:'選擇要轉寄的包裹'})).toBeVisible();
+      await sender.getByRole('button',{name:/^選擇包裹 /}).tap();
+      await expect(actor.getByRole('status').filter({hasText:'選擇收件人'})).toBeVisible();
+      await target.getByRole('button',{name:`選擇 ${recipientName} 為收件人`}).tap();
+      await expect(actor.getByLabel('確認轉寄資料')).toContainText(`剩餘 ${rounds} 輪 → ${recipientName}`);
+    };
+    await chooseTransfer();
+    await actor.getByRole('button',{name:'取消',exact:true}).tap();
+    await expect(actor.getByRole('button',{name:'確認轉寄'})).toHaveCount(0);
+    await assertOwnership(senderName);
+    for(const page of pages) await expect(page.getByRole('log',{name:'物流紀錄'})).not.toContainText('（轉寄）');
+    await chooseTransfer();
+    await actor.getByRole('button',{name:'確認轉寄'}).tap();
+    await assertOwnership(recipientName);
+    for(const page of pages) await expect(page.getByRole('log',{name:'物流紀錄'})).toContainText('（轉寄）');
     const tracked=host.getByRole('button',{name:/^追蹤 /}).first();
     await tracked.click();
     await expect(host.getByRole('dialog')).toContainText('物流追蹤');
@@ -71,7 +100,7 @@ test('獨立裝置加入、聊天、轉寄、重新整理、完成對局並重�
     expect(await guest.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
     expect(errors).toEqual([]);
   } finally {
-    await desktop.close();
-    await mobile.close();
+    await hostContext.close();
+    await guestContext.close();
   }
 });

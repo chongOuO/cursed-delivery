@@ -1,6 +1,6 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {AnimatePresence,motion,useReducedMotion} from 'motion/react';
-import {ArrowRight,Boxes,Clock3,History,MessagesSquare,PackageOpen,Send,SkipForward,Sparkles,Trophy,X} from 'lucide-react';
+import {ArrowRight,Boxes,Clock3,History,MessagesSquare,PackageOpen,Send,SkipForward,Sparkles,TriangleAlert,Trophy,X} from 'lucide-react';
 import {cardDefs,packageDefs} from '../../../../packages/shared/src/definitions.js';
 import type {Card,Parcel,PrivateState,PublicState,TargetChoice} from '../../../../packages/shared/src/index.js';
 import {Avatar,CardIllustration,Icon} from '../components/art.js';
@@ -32,19 +32,52 @@ export function Board({game,priv,playerId,leave}:{game:PublicState;priv?:Private
   const [selection,setSelection]=useState<string>();
   const [choiceIndex,setChoiceIndex]=useState('');
   const [busy,setBusy]=useState(false);
+  const pendingAction=useRef(false);
+  const [transfer,setTransfer]=useState<{turnId:number;packageId?:string;targetId?:string}>();
+  const [transferNotice,setTransferNotice]=useState('');
+  const dispatchTable=useRef<HTMLElement>(null);
+  const transferButton=useRef<HTMLButtonElement>(null);
   const [visuals,setVisuals]=useState<Set<number>>(new Set());
   const enabled=online&&!reconnecting&&priv?.stateVersion===game.stateVersion&&!!priv.canAct&&!busy;
   const hand=priv?.hand??[];
   const card=hand.find(c=>c.id===selection);
-  const choices=selection==='transfer'?priv?.transfers:card?priv?.cards[card.id]?.choices:undefined;
+  const choices=card?priv?.cards[card.id]?.choices:undefined;
+  const synchronized=priv?.stateVersion===game.stateVersion;
+  const legalTransfers=synchronized?priv.transfers:[];
+  const selectedTransfer=legalTransfers.find(choice=>choice.packageId===transfer?.packageId && choice.targetId===transfer?.targetId);
+  const hasTransferTarget=(packageId?:string,targetId?:string)=>legalTransfers.some(choice=>
+    (!packageId||choice.packageId===packageId) && (!targetId||choice.targetId===targetId));
+  const transferInvalid=transfer && (
+    !online||reconnecting?'連線中斷，已取消轉寄。':
+    transfer.turnId!==game.turnId||game.phase!=='playing'?'回合已結束，已取消轉寄。':
+    synchronized&&(!priv.canAct||!hasTransferTarget(transfer.packageId,transfer.targetId))?'包裹或收件人已無法選擇，已取消轉寄。':''
+  );
+  const canChooseTransfer=!!transfer&&enabled&&!transferInvalid;
   const actor=game.players.find(p=>p.id===game.actorId);
   const name=(id?:string)=>game.players.find(p=>p.id===id)?.name??'未知快遞員';
   const parcel=(id?:string)=>game.parcels.find(p=>p.id===id);
+  const selectedParcel=parcel(transfer?.packageId);
   const parcelLabel=(id?:string)=>{
     const item=parcel(id);
     return item?`${packageDefs[item.type].name} · ${name(item.owner)} · ${item.rounds} 輪 · #${item.id.slice(1)}`:'';
   };
   useEffect(()=>{setSelection(undefined);setChoiceIndex('');},[game.turnId,game.phase]);
+  useEffect(()=>{
+    if(transferInvalid && (!busy || !online || reconnecting)) {
+      setTransfer(undefined);
+      setTransferNotice(transferInvalid);
+    }
+  },[transferInvalid,busy,online,reconnecting]);
+  useEffect(()=>{
+    if(!transfer) return;
+    const focusTarget=transfer.targetId?'[data-confirm-transfer]':transfer.packageId?'[data-transfer-recipient]':'[data-transfer-parcel]';
+    dispatchTable.current?.querySelector<HTMLButtonElement>(focusTarget)?.focus();
+  },[transfer]);
+  function cancelTransfer() {
+    setTransfer(undefined);
+    transferButton.current?.focus();
+  }
+
   const eventId=game.event?.id;
   useEffect(()=>{
     if(!game.event) return;
@@ -58,14 +91,16 @@ export function Board({game,priv,playerId,leave}:{game:PublicState;priv?:Private
     return()=>clearTimeout(timeout);
   },[effects]);
   async function action(type:'skip'|'transfer'|'card',choice?:TargetChoice) {
-    if(!enabled) return;
+    if(!enabled||pendingAction.current|| (type==='transfer'&&(!canChooseTransfer||!selectedTransfer))) return;
+    pendingAction.current=true;
     const meta={actionId:Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join(''),turnId:game.turnId,stateVersion:game.stateVersion};
     setBusy(true);
     const succeeded=type==='skip'?await request('game:skipTurn',meta):
       type==='transfer'&&choice?.packageId&&choice.targetId?await request('game:transferPackage',{...meta,packageId:choice.packageId,targetId:choice.targetId}):
       type==='card'&&card&&choice?await request('game:playCard',{...meta,cardId:card.id,...choice}):false;
+    pendingAction.current=false;
     setBusy(false);
-    if(succeeded) {setSelection(undefined);setChoiceIndex('');}
+    if(succeeded) {setSelection(undefined);setChoiceIndex('');setTransfer(undefined);}
   }
   const activeEffects=effects.filter(effect=>visuals.has(effect.id));
   const shipment=activeEffects.filter(effect=>effect.kind==='parcel'&&effect.playerId&&effect.targetId).at(-1);
@@ -80,21 +115,60 @@ export function Board({game,priv,playerId,leave}:{game:PublicState;priv?:Private
     </header>
     <AnimatePresence>{event&&<motion.aside className="event-banner" role="status" initial={reduced?false:{opacity:0,y:-12}} animate={{opacity:1,y:0}} exit={{opacity:0}}><Sparkles size={23}/><div><strong>{event.name}</strong><p>{event.description} {event.result}</p></div><button className="icon-button" aria-label="關閉事件" onClick={()=>setEvent(undefined)}><X size={17}/></button></motion.aside>}</AnimatePresence>
     <div className="board-grid">
-      <section className="table panel" aria-label="配送桌">
+      <section ref={dispatchTable} className="table panel" aria-label="配送桌">
         <header className="panel-heading"><h2>配送桌</h2><small>{game.players.filter(p=>p.hp>0).length} 位在場</small></header>
+        {transferNotice&&<p className="transfer-notice" role="status">{transferNotice}</p>}
+        {transfer&&<div className="transfer-panel" aria-label="轉寄操作">
+          <p role="status">{transfer.targetId?'請確認轉寄資料':transfer.packageId?'選擇收件人':'選擇要轉寄的包裹'}</p>
+          {!transfer.targetId&&<button className="button secondary" disabled={busy} onClick={cancelTransfer}>取消</button>}
+        </div>}
         <div className="player-grid">{game.players.map(player=>{
           const hits=activeEffects.filter(log=>log.kind==='damage'&&log.playerId===player.id);
           const elimination=activeEffects.find(log=>log.kind==='elimination'&&log.playerId===player.id);
-          return <article key={player.id} className={`player ${player.id===game.actorId?'active':''} ${player.hp===0?'eliminated':''} ${elimination?'elimination-fx':''}`}>
+          const canReceive=canChooseTransfer&&!!transfer.packageId&&hasTransferTarget(transfer.packageId,player.id);
+          return <article key={player.id} aria-label={player.name} className={`player ${canReceive?'transfer-target':''} ${transfer?.targetId===player.id?'transfer-chosen':''} ${player.id===game.actorId?'active':''} ${player.hp===0?'eliminated':''} ${elimination?'elimination-fx':''}`}>
             <div className="player-title"><span className={hits.some(x=>x.amount!<0)?'shake':''}><Avatar name={player.avatar}/></span><div className="grow"><strong>{player.name}</strong><small>{player.id===playerId?'你 · ':''}{player.hp===0?'觀戰':player.online?'在線':'暫時離線'}</small></div><span className="pill">{player.handCount} 張</span>
               {hits.length>0&&<span key={hits.at(-1)?.id} className={`hp-float ${hits.at(-1)!.amount!<0?'red':'green'}`}>{hits.at(-1)!.amount!>0?'+':''}{hits.at(-1)!.amount} HP</span>}
             </div>
             <div className="hp-label"><span><Icon name="heart" size={14}/> HP</span><strong>{player.hp}/{game.settings.initialHp}</strong></div>
             <progress className="hp" value={player.hp} max={game.settings.initialHp} aria-label={`${player.name} 的生命值`}/>
             {(player.shield||player.blocked)&&<div className="player-status">{player.shield&&<span className="pill green"><Icon name="shield" size={13}/> 防護</span>}{player.blocked&&<span className="pill red"><Icon name="lock" size={13}/> 禁止轉寄</span>}</div>}
-            <div className="parcels">{game.parcels.filter(item=>item.owner===player.id).map(item=><button key={item.id} className={`parcel ${item.rounds<=1?'urgent':''}`} onClick={()=>setHistory(item)} aria-label={`追蹤 ${packageDefs[item.type].name} #${item.id.slice(1)}`}><Icon name={packageDefs[item.type].icon} size={16}/><span>{packageDefs[item.type].name}{item.clone?'・複製':''}</span><b>{item.rounds}</b></button>)}</div>
+            {canReceive&&<button className="button secondary recipient-button" data-transfer-recipient
+              aria-pressed={transfer.targetId===player.id} onClick={()=>setTransfer({...transfer,targetId:player.id})}>
+              <Send size={15}/> 選擇 {player.name} 為收件人
+            </button>}
+            <div className="parcels">{game.parcels.filter(item=>item.owner===player.id).sort((a,b)=>a.rounds-b.rounds).map(item=>{
+              const definition=packageDefs[item.type];
+              const urgent=item.rounds===1;
+              const effect=item.type==='quantum'||item.type==='doll'
+                ?definition.description.replace(/^倒數歸零時/,'')
+                :`造成 ${definition.damage} HP 傷害`;
+              const warning=item.type==='haunted'
+                ?`本輪結算造成 ${definition.damage} HP 傷害`
+                :urgent?`本輪結算時發動 · ${effect}`:'';
+              const selectable=canChooseTransfer&&hasTransferTarget(item.id);
+              const label=`${definition.name} #${item.id.slice(1)}`;
+              return <button key={item.id} data-parcel-id={item.id} data-rounds={item.rounds}
+                data-transfer-parcel={selectable?true:undefined}
+                className={`parcel ${urgent?'urgent':''} ${selectable?'transfer-target':''} ${transfer?.packageId===item.id?'transfer-chosen':''}`}
+                disabled={!!transfer&&!selectable}
+                aria-pressed={transfer?transfer.packageId===item.id:undefined}
+                onClick={()=>selectable?setTransfer({turnId:game.turnId,packageId:item.id}):setHistory(item)}
+                aria-label={`${transfer?'選擇包裹':'追蹤'} ${label}，剩餘 ${item.rounds} 輪${warning?`，${warning}`:''}`}>
+                <span className="parcel-title"><Icon name={definition.icon} size={16}/><span>{definition.name}{item.clone?'・複製':''}</span><b>{item.rounds} 輪</b></span>
+                {warning&&<span className="parcel-warning">{urgent&&<TriangleAlert size={15} aria-hidden="true"/>}{warning}</span>}
+              </button>;
+            })}</div>
           </article>;
         })}</div>
+        {transfer?.targetId&&selectedParcel&&<div className="transfer-panel transfer-confirm" aria-label="確認轉寄資料">
+          <p><strong>{packageDefs[selectedParcel.type].name}</strong> · 剩餘 {selectedParcel.rounds} 輪 → {name(transfer.targetId)}</p>
+          <div className="button-row">
+            <button className="button secondary" disabled={busy} onClick={cancelTransfer}>取消</button>
+            <button className="button primary" data-confirm-transfer disabled={!canChooseTransfer||!selectedTransfer}
+              onClick={()=>void action('transfer',selectedTransfer)}>{busy?'正在轉寄…':'確認轉寄'}</button>
+          </div>
+        </div>}
         {shipment&&<div className="flight-track" key={shipment.id}><span>{name(shipment.playerId)}</span><motion.div className="flight-item" initial={reduced?false:{left:shipment.text.includes('退貨')?'85%':'6%',opacity:0}} animate={{left:shipment.text.includes('退貨')?'6%':'85%',opacity:[0,1,1,0]}} transition={{duration:1.1}}><Boxes size={26}/></motion.div><span>{name(shipment.targetId)}</span></div>}
         {(curse||usedCard)&&<div key={(curse??usedCard)?.id} className={`resolution ${curse?'curse':''}`} role="status">{(curse??usedCard)?.text}</div>}
       </section>
@@ -103,14 +177,14 @@ export function Board({game,priv,playerId,leave}:{game:PublicState;priv?:Private
       </aside>
     </div>
     <section className="panel hand"><header className="panel-heading"><div><h2><PackageOpen size={20}/> 我的手牌 <small>{hand.length} / 8</small></h2><p>{enabled?'使用一張卡牌、轉寄一個包裹或跳過回合。':priv?.reason??'正在同步手牌。'}</p></div>
-      <div className="button-row"><button className="button secondary" disabled={!enabled||!priv?.transfers.length} title={priv?.reason??'需要至少一件可轉寄包裹'} onClick={()=>{setSelection('transfer');setChoiceIndex('');}}><Send size={17}/> 轉寄包裹</button><button className="button secondary" disabled={!enabled} onClick={()=>void action('skip')}><SkipForward size={17}/> 跳過回合</button></div>
+      <div className="button-row"><button ref={transferButton} className="button secondary" disabled={!enabled||!priv?.transfers.length} aria-pressed={!!transfer} title={priv?.reason??'需要至少一件可轉寄包裹'} onClick={()=>{setSelection(undefined);setTransferNotice('');setTransfer({turnId:game.turnId});}}><Send size={17}/> 轉寄包裹</button><button className="button secondary" disabled={!enabled||!!transfer} onClick={()=>void action('skip')}><SkipForward size={17}/> 跳過回合</button></div>
     </header>
     <div className="hand-row">
-      {hand.map(item=><motion.button key={item.id} initial={reduced?false:{opacity:0,y:18}} animate={{opacity:1,y:0}} className={`playing-card category-${cardDefs[item.type].category} ${item.id===selection?'selected':''}`} title={priv?.cards[item.id]?.reason} disabled={!enabled||!priv?.cards[item.id]?.choices.length} aria-pressed={item.id===selection} onClick={()=>{setSelection(item.id);setChoiceIndex('');}}><CardFace card={item}/>{enabled&&priv?.cards[item.id]?.reason&&<span className="card-reason">{priv.cards[item.id].reason}</span>}</motion.button>)}
+      {hand.map(item=><motion.button key={item.id} initial={reduced?false:{opacity:0,y:18}} animate={{opacity:1,y:0}} className={`playing-card category-${cardDefs[item.type].category} ${item.id===selection?'selected':''}`} title={priv?.cards[item.id]?.reason} disabled={!enabled||!!transfer||!priv?.cards[item.id]?.choices.length} aria-pressed={item.id===selection} onClick={()=>{setSelection(item.id);setChoiceIndex('');}}><CardFace card={item}/>{enabled&&priv?.cards[item.id]?.reason&&<span className="card-reason">{priv.cards[item.id].reason}</span>}</motion.button>)}
       {!hand.length&&<span className="muted">目前沒有手牌。</span>}
     </div></section>
-    {selection&&choices?.length&&<Dialog title={selection==='transfer'?'轉寄包裹':cardDefs[card!.type].name} onClose={()=>setSelection(undefined)}>
-      <form className="dialog-form" onSubmit={e=>{e.preventDefault();const choice=choices[choices.length===1?0:Number(choiceIndex)];if(choice)void action(selection==='transfer'?'transfer':'card',choice);}}>
+    {card&&!!choices?.length&&<Dialog title={cardDefs[card.type].name} onClose={()=>setSelection(undefined)}>
+      <form className="dialog-form" onSubmit={e=>{e.preventDefault();const choice=choices[choices.length===1?0:Number(choiceIndex)];if(choice)void action('card',choice);}}>
         {card&&<p>{cardDefs[card.type].description}</p>}
         {(choices.length>1||Object.keys(choices[0]).length>0)&&<label className="field">選擇合法目標<select value={choices.length===1?'0':choiceIndex} onChange={e=>setChoiceIndex(e.target.value)} required><option value="">請選擇</option>{choices.map((choice,i)=><option key={i} value={i}>{[parcelLabel(choice.packageId),parcelLabel(choice.otherPackageId),choice.targetId&&!choice.otherPackageId?name(choice.targetId):''].filter(Boolean).join(' → ')}</option>)}</select></label>}
         <div className="button-row"><button type="button" className="button secondary" onClick={()=>setSelection(undefined)}>取消選擇</button><button className="button primary" disabled={!enabled||(choices.length>1&&!choiceIndex)}>確認行動 <ArrowRight size={16}/></button></div>
