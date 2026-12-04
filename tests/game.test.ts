@@ -236,3 +236,79 @@ describe('房間',()=>{
     now=60_000;rooms.refreshHost(room);expect(room.hostId).toBe(guest.id);
   });
 });
+
+describe('幽靈預測',()=>{
+  function enterObservation() {
+    const setupGame=setup();
+    const {game,other}=setupGame;
+    other.hp=5;
+    game.addParcel(other.id,'bomb').rounds=1;
+    expect(()=>game.predict(other,{matchId:0,round:1,answer:true})).toThrow('只有淘汰後');
+    game.settle();
+    expect(other.eliminatedRound).toBe(1);
+    expect(game.round).toBe(2);
+    expect(game.privateState(other.id,0).ghost?.lastPoints).toBeUndefined();
+    return setupGame;
+  }
+  it('鎖定答案、防止重複計分、拒絕舊輪次和同輪淘汰玩家',()=>{
+    const {game,actor,other,players}=enterObservation();
+    const justEliminated=players.find(p=>p!==actor&&p!==other)!;
+    justEliminated.hp=0;
+    justEliminated.eliminatedRound=game.round;
+    const choice={matchId:0,round:2,answer:true};
+    expect(()=>game.predict(justEliminated,choice)).toThrow('下一輪');
+    expect(()=>game.predict(other,{...choice,matchId:1})).toThrow('已截止');
+    game.predict(other,choice);
+    game.predict(other,choice);
+    expect(()=>game.predict(other,{...choice,answer:false})).toThrow('已鎖定');
+    game.parcels=[];
+    game.addParcel(actor.id,'bomb').rounds=1;
+    game.settle();
+    expect(game.ghostResult).toEqual({round:2,damaged:true});
+    expect(game.privateState(other.id,0).ghost).toMatchObject({points:1,lastPoints:1});
+    expect(game.privateState(justEliminated.id,0).ghost?.lastPoints).toBeUndefined();
+    expect(()=>game.predict(other,choice)).toThrow('已截止');
+  });
+  it('防護完全抵擋、卡牌傷害和物流事件均不算自然扣血',()=>{
+    const {game,actor,other}=enterObservation();
+    game.round=3;
+    game.predict(other,{matchId:0,round:3,answer:false});
+    game.changeHp(actor,-2);
+    actor.shield=true;
+    game.parcels=[];
+    game.addParcel(actor.id,'bomb').rounds=1;
+    const eventParcel=game.addParcel(actor.id,'poison');
+    eventParcel.rounds=2;
+    // Force the extra-delivery event in this fixture.
+    const event=game.runEvent.bind(game);
+    game.runEvent=()=>event(3);
+    game.settle();
+    expect(actor.hp).toBe(16);
+    expect(game.ghostResult).toEqual({round:3,damaged:false});
+    expect(game.ghostRanking()).toEqual([{playerId:other.id,points:1}]);
+  });
+  it('若行動直接結束對局，最後一輪在產生正式排名前結算為未發生自然扣血',()=>{
+    const {game,actor,other,players,use}=enterObservation();
+    game.predict(other,{matchId:0,round:2,answer:false});
+    const candidates=players.filter(p=>p!==actor&&p!==other);
+    const [target,out]=candidates;
+    game.changeHp(out,-30);
+    target.hp=5;
+    const bomb=game.addParcel(target.id,'bomb');
+    use('open',{packageId:bomb.id});
+    expect(game.ended).toBe(true);
+    expect(game.winners).toEqual([actor.id]);
+    expect(game.ghostResult).toEqual({round:2,damaged:false});
+    expect(game.ghostRanking()).toEqual([{playerId:other.id,points:1}]);
+  });
+  it('最後一個行動回合逾時即停止收件',()=>{
+    const {game,other,meta,setNow}=enterObservation();
+    // Refresh the acting player and deadline by advancing through the round naturally.
+    while(game.round===2 && game.alive().some(p=>p.id!==game.actorId && !game.logs.some(
+      log=>log.round===2&&log.kind==='action'&&log.playerId===p.id
+    ))) game.act(game.actorId!,meta(),game.version);
+    expect(game.round).toBe(2);
+    setNow(game.deadline);
+    expect(()=>game.predict(other,{matchId:0,round:2,answer:true})).toThrow('已截止');
+  });
+});

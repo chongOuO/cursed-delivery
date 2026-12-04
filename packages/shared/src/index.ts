@@ -23,6 +23,7 @@ export const inputs = {
   'game:playCard':z.object({...command,cardId:id,packageId:id.optional(),otherPackageId:id.optional(),targetId:id.optional()}).strict(),
   'game:transferPackage':z.object({...command,packageId:id,targetId:id}).strict(),
   'game:skipTurn':z.object(command).strict(),
+  'game:predict':z.object({matchId:z.number().int().nonnegative(),round:z.number().int().min(1).max(20),answer:z.boolean()}).strict(),
   'game:requestState':empty,
   'game:rematch':empty,
   'chat:send':z.object({text:safeText(180)}).strict()
@@ -45,14 +46,21 @@ export interface RoomState {
   code:string;hostId:string;settings:Settings;phase:'lobby'|'playing'|'ended';players:PublicPlayer[];
   stateVersion:number;chat:Chat[];
 }
+export interface GhostResult {round:number; damaged:boolean}
+export interface GhostStanding {playerId:string;points:number}
+export interface GhostPrediction {
+  matchId:number;round:number;open:boolean;answer?:boolean;points:number;lastPoints?:number;
+}
 export interface PublicState extends RoomState {
   round:number;turnId:number;actorId?:string;turnDeadline:number;serverTime:number;parcels:Parcel[];logs:Log[];
   winners:string[];draw:boolean;ranking:{id:string;rank:number;title:string}[];
+  ghostResult?:GhostResult;ghostRanking?:GhostStanding[];
   event?:{id:number;name:string;description:string;result:string};
 }
 export interface TargetChoice {packageId?:string;otherPackageId?:string;targetId?:string}
 export interface PrivateState {
   stateVersion:number;playerId:string;hand:Card[];canAct:boolean;canSkip:boolean;reason?:string;
+  ghost?:GhostPrediction;
   cards:Record<string,{choices:TargetChoice[];reason?:string}>;transfers:TargetChoice[];
 }
 export type Ack = {ok:true;session?:Session;stateVersion:number}|{ok:false;error:string;code?:string};

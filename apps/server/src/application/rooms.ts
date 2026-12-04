@@ -18,7 +18,8 @@ export function publicGame(room:Room,now:number):PublicState {
   const game=room.game!;
   return {...publicRoom(room),round:game.round,turnId:game.turnId,actorId:game.actorId,
     turnDeadline:game.deadline,serverTime:now,parcels:game.parcels,logs:game.logs,
-    winners:game.winners,draw:game.draw,ranking:game.ranking,event:game.event};
+    winners:game.winners,draw:game.draw,ranking:game.ranking,event:game.event,ghostResult:game.ghostResult,
+    ghostRanking:game.ended?game.ghostRanking():undefined};
 }
 export class Rooms {
   all=new Map<string,Room>();
@@ -59,7 +60,7 @@ export class Rooms {
     this.host(room,member);
     this.lobby(room);
     if(room.members.length<2 || room.members.some(x=>!x.ready || !x.online)) throw new RuleError('至少兩人在線且全員準備後才能出發。');
-    room.game=new Game(room.members,room.settings,this.random,this.now);
+    room.game=new Game(room.members,room.settings,this.random,this.now,room.version);
   }
   lobby(room:Room) {if(room.game) throw new RuleError('此操作限房間大廳使用。');}
   host(room:Room,member:Member) {if(room.hostId!==member.id) throw new RuleError('只有房主可以執行此操作。');}

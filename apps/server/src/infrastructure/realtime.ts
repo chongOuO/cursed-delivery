@@ -190,6 +190,13 @@ export function realtime(http:HttpServer,rooms=new Rooms()) {
       update(room);
       return ok(room);
     });
+    on('game:predict',data=>{
+      const {room,member}=memberOf(socket);
+      if(!room.game) throw new RuleError('遊戲尚未開始。');
+      room.game.predict(member,data);
+      socket.emit('game:privateState',room.game.privateState(member.id,room.version));
+      return ok(room);
+    });
     on('game:requestState',()=>{
       const {room,member}=memberOf(socket);
       send(socket,room,member);

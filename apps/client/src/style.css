@@ -26,3 +26,13 @@ dialog{position:fixed;inset:0;margin:auto;max-width:min(680px,calc(100vw - 26px)
 .player.transfer-chosen,.parcel.transfer-chosen{outline:2px solid var(--orange);outline-offset:1px}
 .recipient-button{width:100%;margin:2px 0 8px;text-align:left;overflow-wrap:anywhere}
 @media(max-width:680px){.parcel{min-height:44px}.parcel-warning svg{width:13px}.recipient-button{padding:6px;gap:5px}}
+
+.ghost-desk{display:grid;gap:8px;padding:14px;margin-top:12px}
+.ghost-desk .panel-heading{flex-wrap:wrap}
+.ghost-desk h2,.ghost-leaderboard h2{color:#e8caff}
+.ghost-desk .button{min-width:72px}
+.ghost-leaderboard{margin:16px 0;padding:12px;border:1px solid var(--line);border-radius:10px;text-align:left;background:#22182f}
+.ghost-leaderboard h2,.ghost-leaderboard li{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ghost-leaderboard ol{display:grid;gap:5px;margin-top:8px}
+.ghost-leaderboard li{padding:6px 0;border-bottom:1px solid var(--line)}
+.ghost-leaderboard li>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}

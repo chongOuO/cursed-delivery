@@ -6,6 +6,7 @@ import type {Card,Parcel,PrivateState,PublicState,TargetChoice} from '../../../.
 import {Avatar,CardIllustration,Icon} from '../components/art.js';
 import {ChatPanel} from '../components/chat.js';
 import {Dialog} from '../components/dialog.js';
+import {GhostDesk,GhostLeaderboard} from '../components/ghost.js';
 import {request,useConnection} from '../stores/connection.js';
 
 function Timer({game}:{game:PublicState}) {
@@ -106,13 +107,16 @@ export function Board({game,priv,playerId,leave}:{game:PublicState;priv?:Private
   const shipment=activeEffects.filter(effect=>effect.kind==='parcel'&&effect.playerId&&effect.targetId).at(-1);
   const usedCard=activeEffects.filter(effect=>effect.kind==='action'&&effect.text.includes(' 使用')).at(-1);
   const curse=activeEffects.filter(effect=>effect.kind==='parcel'&&!effect.playerId&&effect.parcelType).at(-1);
-  if(game.phase==='ended') return <Results game={game} playerId={playerId} leave={leave}/>;
+  const prediction=synchronized?priv.ghost:undefined;
+  const observing=game.players.some(player=>player.id===playerId&&player.eliminatedRound!==undefined);
+  if(game.phase==='ended') return <Results game={game} playerId={playerId} leave={leave} prediction={prediction}/>;
   return <main id="main" className="workspace board">
     <header className="panel board-header">
       <div><div className="section-label"><Boxes size={16}/> 配送台 <span className="mono">{game.code}</span></div><h1>第 {game.round} 輪 <small>/ 20</small></h1></div>
       <div className="turn-label">{actor&&<Avatar name={actor.avatar}/>}<div><small>目前回合</small><strong>{actor?.id===playerId?'輪到你了':actor?.name}</strong></div></div>
       <Timer game={game}/>
     </header>
+    {observing&&<GhostDesk round={game.round} prediction={prediction} result={game.ghostResult}/>}
     <AnimatePresence>{event&&<motion.aside className="event-banner" role="status" initial={reduced?false:{opacity:0,y:-12}} animate={{opacity:1,y:0}} exit={{opacity:0}}><Sparkles size={23}/><div><strong>{event.name}</strong><p>{event.description} {event.result}</p></div><button className="icon-button" aria-label="關閉事件" onClick={()=>setEvent(undefined)}><X size={17}/></button></motion.aside>}</AnimatePresence>
     <div className="board-grid">
       <section ref={dispatchTable} className="table panel" aria-label="配送桌">
@@ -196,13 +200,14 @@ export function Board({game,priv,playerId,leave}:{game:PublicState;priv?:Private
     </Dialog>}
   </main>;
 }
-function Results({game,playerId,leave}:{game:PublicState;playerId:string;leave:()=>void}) {
+function Results({game,playerId,leave,prediction}:{game:PublicState;playerId:string;leave:()=>void;prediction?:PrivateState['ghost']}) {
   const {online,reconnecting}=useConnection();
   return <main id="main" className="workspace">
     <section className="panel results"><div className="trophy"><Trophy size={42}/></div><h1>{game.draw?'全員淘汰，平手':game.winners.length>1?'並列冠軍':'配送完成'}</h1>
       {!!game.winners.length&&<p className="winner">{game.winners.map(id=>game.players.find(p=>p.id===id)?.name).join('、')} 獲勝</p>}
       <div className="results-scroll"><table><thead><tr><th>名次</th><th>快遞員</th><th>HP</th><th>造成傷害</th><th>承受傷害</th><th>轉寄</th><th>稱號</th></tr></thead>
       <tbody>{game.ranking.map(row=>{const p=game.players.find(player=>player.id===row.id)!;return <tr key={row.id}><td>{row.rank}</td><td><Avatar name={p.avatar} size={16}/> {p.name}</td><td>{p.hp}</td><td>{p.stats.dealt}</td><td>{p.stats.taken}</td><td>{p.stats.forwarded}</td><td>{row.title}</td></tr>;})}</tbody></table></div>
+      <GhostLeaderboard game={game} prediction={prediction}/>
       <div className="button-row">{game.hostId===playerId?<button className="button primary" disabled={!online||reconnecting} onClick={()=>void request('game:rematch',{})}>再玩一局</button>:<p className="muted">等待房主重新開局。</p>}<button className="button secondary" onClick={leave}>返回首頁</button></div>
     </section>
   </main>;

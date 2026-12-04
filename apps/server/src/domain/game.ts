@@ -1,4 +1,4 @@
-import {cardDefs,eventDefs,packageDefs,type Card,type CardType,type Input,type Log,type PackageType,type Parcel,type PrivateState,type PublicPlayer,type PublicState,type Settings,type TargetChoice} from '../../../../packages/shared/src/index.js';
+import {cardDefs,eventDefs,packageDefs,type Card,type CardType,type Input,type GhostResult,type GhostPrediction,type Log,type PackageType,type Parcel,type PrivateState,type PublicPlayer,type PublicState,type Settings,type TargetChoice} from '../../../../packages/shared/src/index.js';
 
 export type Fighter = Omit<PublicPlayer,'handCount'> & {hand:Card[]};
 export type Action = Input<'game:playCard'> | Input<'game:transferPackage'> | Input<'game:skipTurn'>;
@@ -27,12 +27,15 @@ export class Game {
   logs:Log[] = [];
   deck:Card[] = [];
   discard:Card[] = [];
+  ghostResult?:GhostResult;
+  private predictions=new Map<string,Map<number,boolean>>();
+  private ghostScores=new Map<string,number>();
   private sequence = 0;
   private order:string[] = [];
   private acted = new Set<string>();
   private accepted = new Map<string,Set<string>>();
 
-  constructor(public players:Fighter[],public settings:Settings, private rng = Math.random, private now = Date.now) {
+  constructor(public players:Fighter[],public settings:Settings, private rng = Math.random, private now = Date.now,private matchId=0) {
     for(const def of Object.values(cardDefs)) {
       for(let i=0;i<def.weight*3;i++) this.deck.push({id:this.id('c'),type:def.cardType});
     }
@@ -160,6 +163,8 @@ export class Game {
   private finish(checkLimit=false) {
     const alive=this.alive();
     if(alive.length>1 && !(checkLimit && this.round>=20)) return false;
+    // A game-ending action can end the round without any natural package damage.
+    if(this.ghostResult?.round!==this.round) this.revealPrediction(false);
     this.ended=true;
     this.actorId=undefined;
     this.deadline=0;
@@ -211,16 +216,62 @@ export class Game {
     this.event={id:++this.sequence,name,description,result};
     this.log('event',`${name} · ${result}`);
   }
+  private predictionOpen(player:Fighter) {
+    const lastTurn=this.alive().every(p=>p.id===this.actorId||this.acted.has(p.id));
+    return !this.ended && player.eliminatedRound!==undefined && player.eliminatedRound<this.round &&
+      this.ghostResult?.round!==this.round && !(lastTurn && this.now()>=this.deadline);
+  }
+  predict(player:Fighter,data:Input<'game:predict'>) {
+    if(data.matchId!==this.matchId || data.round!==this.round || this.ended || this.ghostResult?.round===this.round) {
+      throw new RuleError('此輪預測已截止或對局已更新。');
+    }
+    if(player.eliminatedRound===undefined) throw new RuleError('只有淘汰後的觀戰玩家可以預測。');
+    const predictions=this.predictions.get(player.id)??new Map<number,boolean>();
+    if(predictions.has(data.round)) {
+      if(predictions.get(data.round)===data.answer) return;
+      throw new RuleError('這一輪的預測已鎖定。');
+    }
+    if(!this.predictionOpen(player)) {
+      throw new RuleError(player.eliminatedRound===this.round?'下一輪才能開始預測。':'此輪預測已截止。');
+    }
+    predictions.set(data.round,data.answer);
+    this.predictions.set(player.id,predictions);
+  }
+  private revealPrediction(damaged:boolean) {
+    this.ghostResult={round:this.round,damaged};
+    for(const [id,answers] of this.predictions) {
+      const answer=answers.get(this.round);
+      if(answer===undefined) continue;
+      this.ghostScores.set(id,(this.ghostScores.get(id)??0)+(answer===damaged?1:0));
+    }
+  }
+  ghostRanking() {
+    return [...this.ghostScores].map(([playerId,points])=>({playerId,points})).sort((a,b)=>b.points-a.points);
+  }
+  private ghostState(player:Fighter):GhostPrediction|undefined {
+    if(player.eliminatedRound===undefined) return;
+    const answers=this.predictions.get(player.id);
+    const lastAnswer=this.ghostResult && answers?.get(this.ghostResult.round);
+    return {
+      matchId:this.matchId,round:this.round,open:this.predictionOpen(player),
+      answer:answers?.get(this.round),points:this.ghostScores.get(player.id)??0,
+      lastPoints:this.ghostResult && player.eliminatedRound<this.ghostResult.round
+        ?Number(lastAnswer===this.ghostResult.damaged):undefined
+    };
+  }
   settle() {
+    const alive=this.alive();
+    const damageBefore=alive.reduce((sum,p)=>sum+p.stats.taken,0);
     this.tick([...this.parcels],true);
+    this.revealPrediction(alive.reduce((sum,p)=>sum+p.stats.taken,0)>damageBefore);
     this.eliminate();
     if(this.round%3===0 && this.alive().length>0) {
       this.runEvent(Math.floor(this.rng()*eventDefs.length));
       this.eliminate();
     }
     if(this.finish(true)) return;
-    const alive=this.alive();
-    while(this.parcels.length<alive.length) this.addParcel(this.pick(alive).id);
+    const remaining=this.alive();
+    while(this.parcels.length<remaining.length) this.addParcel(this.pick(remaining).id);
     this.round++;
     this.acted.clear();
   }
@@ -282,7 +333,7 @@ export class Game {
     const canAct=!!p && !this.ended && p.hp>0 && id===this.actorId;
     const hand=p?.hand??[];
     const reason=canAct?(p.blocked?'本回合無法轉寄包裹。':undefined):p?.hp===0?'你正在觀戰。':'尚未輪到你。';
-    return {stateVersion,playerId:id,hand,canAct,canSkip:canAct,reason,cards:Object.fromEntries(hand.map(c=>[c.id,canAct?this.choices(p!,c.type):{choices:[],reason}])),transfers:canAct?this.transferChoices(p!):[]};
+    return {stateVersion,playerId:id,hand,ghost:p&&this.ghostState(p),canAct,canSkip:canAct,reason,cards:Object.fromEntries(hand.map(c=>[c.id,canAct?this.choices(p!,c.type):{choices:[],reason}])),transfers:canAct?this.transferChoices(p!):[]};
   }
   private matches(a:TargetChoice,b:TargetChoice) {
     return a.packageId===b.packageId && a.otherPackageId===b.otherPackageId && a.targetId===b.targetId;

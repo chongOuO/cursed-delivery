@@ -104,3 +104,91 @@ test('獨立裝置加入、聊天、轉寄、重新整理、完成對局並重�
     await guestContext.close();
   }
 });
+
+test('幽靈在手機提交預測、重整後恢復並看見揭曉，其他玩家可完成對局',async({browser})=>{
+  const {createApp}=await import('../apps/server/src/index.js');
+  const {Rooms}=await import('../apps/server/src/application/rooms.js');
+  const {seeded}=await import('../apps/server/src/domain/game.js');
+  // The fixture uses a separate in-process server. Only the test can seed its packages.
+  const rooms=new Rooms(Date.now,seeded(37));
+  const server=createApp(rooms);
+  await new Promise<void>(resolve=>server.http.listen(0,'127.0.0.1',resolve));
+  const address=server.http.address();
+  if(!address||typeof address==='string') throw new Error('測試伺服器無法啟動。');
+  const baseURL=`http://127.0.0.1:${address.port}`;
+  const contexts=await Promise.all([
+    browser.newContext({baseURL}),
+    browser.newContext({baseURL,viewport:{width:390,height:844},isMobile:true,hasTouch:true}),
+    browser.newContext({baseURL}),
+    browser.newContext({baseURL})
+  ]);
+  try {
+    const pages=await Promise.all(contexts.map(context=>context.newPage()));
+    const [host,ghost]=pages;
+    const names=['調度員','幽靈學徒','快遞甲','快遞乙'];
+    await host.goto('/');
+    await host.getByLabel('暱稱').fill(names[0]);
+    await host.getByRole('button',{name:'建立房間'}).click();
+    await expect(host).toHaveURL(/\/room\/[A-Z0-9]{6}$/);
+    const code=host.url().split('/').at(-1)!;
+    for(const [i,page] of pages.entries()) {
+      if(i>0) {
+        await page.goto(`/join/${code}`);
+        await page.getByLabel('暱稱').fill(names[i]);
+        await page.getByRole('button',{name:'加入房間',exact:true}).click();
+        await expect(page).toHaveURL(/\/room\/[A-Z0-9]{6}$/);
+      }
+      await page.getByRole('button',{name:'準備',exact:true}).click();
+    }
+    await host.getByRole('button',{name:'開始遊戲'}).click();
+    await expect(ghost.getByRole('heading',{name:'配送桌'})).toBeVisible();
+    const room=rooms.require(code);
+    const game=room.game!;
+    const eliminated=room.members[1];
+    async function finishRound(round:number) {
+      for(let i=0;i<pages.length&&game.round===round&&!game.ended;i++) {
+        const turn=game.turnId;
+        const active=room.members.findIndex(p=>p.id===game.actorId);
+        await pages[active].getByRole('button',{name:'跳過回合'}).click();
+        await expect.poll(()=>game.turnId!==turn||game.ended).toBe(true);
+      }
+    }
+    game.parcels=[];
+    eliminated.hp=1;
+    game.addParcel(eliminated.id,'bomb').rounds=1;
+    await finishRound(1);
+    const desk=ghost.getByRole('region',{name:'幽靈調度台'});
+    await expect(desk).toContainText('第 2 輪');
+    await desk.getByRole('button',{name:'會',exact:true}).tap();
+    await expect(desk).toContainText('已鎖定：會');
+    await expect(host.getByRole('heading',{name:'幽靈調度台'})).toHaveCount(0);
+    await ghost.reload();
+    await expect(desk).toContainText('已鎖定：會');
+    await expect(ghost.getByRole('heading',{name:'配送桌'})).toBeVisible();
+
+    game.parcels=[];
+    game.addParcel(room.members[0].id,'haunted');
+    await finishRound(2);
+    await expect(desk).toContainText('第 2 輪正解：會扣血');
+    await expect(desk).toContainText('本輪得分 1');
+    await expect(desk).toContainText('累計 1 分');
+    await expect(ghost.getByRole('button',{name:'聊天室',exact:true})).toBeEnabled();
+
+    // All remaining couriers take lethal natural package damage this round.
+    game.parcels=[];
+    for(const member of game.alive()) {
+      member.hp=1;
+      game.addParcel(member.id,'bomb').rounds=1;
+    }
+    await finishRound(3);
+    await expect(host.getByRole('table')).toBeVisible();
+    const ranking=ghost.getByRole('region',{name:'幽靈榜'});
+    await expect(ranking).toContainText('幽靈學徒');
+    await expect(ranking).toContainText('1 分');
+    await expect(ranking).toContainText('午夜神算');
+    await expect(host.getByRole('heading',{name:'全員淘汰，平手'})).toBeVisible();
+  } finally {
+    await Promise.all(contexts.map(context=>context.close()));
+    await server.close();
+  }
+});
